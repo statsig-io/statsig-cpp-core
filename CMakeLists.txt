@@ -5,12 +5,17 @@ project(Statsig
     DESCRIPTION "Statsig C++ Core SDK"
     LANGUAGES CXX
 )
-set(PROJECT_VERSION_SUFFIX "rc.2612221804")
+set(PROJECT_VERSION_SUFFIX "rc.2612221920")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(STATSIG_CPP_VERSION "${PROJECT_VERSION}${PROJECT_VERSION_SUFFIX}")
+# Release tags join the prerelease suffix with a hyphen, e.g. 0.25.0-rc.1.
+if(PROJECT_VERSION_SUFFIX)
+    set(STATSIG_CPP_VERSION "${PROJECT_VERSION}-${PROJECT_VERSION_SUFFIX}")
+else()
+    set(STATSIG_CPP_VERSION "${PROJECT_VERSION}")
+endif()
 # Wrap the prebuilt dylib as an imported library
 file(GLOB STATSIG_SOURCE_FILES "src/*")
 add_library(Statsig ${STATSIG_SOURCE_FILES})
@@ -55,12 +60,11 @@ function (detect_is_musl is_musl_var)
         OUTPUT_STRIP_TRAILING_WHITESPACE
         ERROR_STRIP_TRAILING_WHITESPACE
     )
-    if(_ldd_result EQUAL 0)
-        if(_ldd_output MATCHES "musl")
-            set(${is_musl_var} TRUE PARENT_SCOPE)
-        else()
-            set(${is_musl_var} FALSE PARENT_SCOPE)
-        endif()
+    # musl's ldd prints its banner to stderr and exits non-zero.
+    if("${_ldd_output}${_ldd_error}" MATCHES "musl")
+        set(${is_musl_var} TRUE PARENT_SCOPE)
+    elseif(_ldd_result EQUAL 0)
+        set(${is_musl_var} FALSE PARENT_SCOPE)
     else()
         message(FATAL_ERROR "Failed to determine libc type: ${_ldd_error}")
     endif()
@@ -75,9 +79,9 @@ function (detect_os_target os_target_var library_suffix_var)
         set(${library_suffix_var} "so" PARENT_SCOPE)
         detect_is_musl(_is_musl)
         if(_is_musl)
-            set(${os_target_var} "linux-musl" PARENT_SCOPE)
+            set(${os_target_var} "unknown-linux-musl" PARENT_SCOPE)
         else()
-            set(${os_target_var} "linux-gnu" PARENT_SCOPE)
+            set(${os_target_var} "unknown-linux-gnu" PARENT_SCOPE)
         endif()
     else()
         message(FATAL_ERROR "Unsupported OS: ${os_name}, Contact Statsig support to add support for it")
@@ -113,18 +117,29 @@ else()
     # Adjust asset name according to your OS/arch
     generate_target_name(${STATSIG_CPP_VERSION} ASSET_NAME SUFFIX_VAR)
     set(ASSET_URL "https://github.com/statsig-io/statsig-cpp-core/releases/download/${STATSIG_CPP_VERSION}/${ASSET_NAME}")
-    set(ASSET_PATH "${ASSET_NAME}")
+    set(ASSET_PATH "${CMAKE_BINARY_DIR}/${ASSET_NAME}")
 
     message(STATUS "Downloading asset from: ${ASSET_URL}")
     file(DOWNLOAD
         "${ASSET_URL}"
         "${ASSET_PATH}"
+        STATUS _download_status
     )
+    list(GET _download_status 0 _download_code)
+    if(NOT _download_code EQUAL 0)
+        list(GET _download_status 1 _download_error)
+        file(REMOVE "${ASSET_PATH}")
+        message(FATAL_ERROR "Failed to download ${ASSET_URL}: ${_download_error}")
+    endif()
     message(STATUS "Extracting ${ASSET_NAME} to ${CMAKE_BINARY_DIR}")
     execute_process(
         COMMAND ${CMAKE_COMMAND} -E tar xvf  "${ASSET_PATH}"
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+        RESULT_VARIABLE _extract_result
     )
+    if(NOT _extract_result EQUAL 0)
+        message(FATAL_ERROR "Failed to extract ${ASSET_NAME}")
+    endif()
     target_link_libraries(Statsig PRIVATE "${CMAKE_BINARY_DIR}/libstatsig_ffi.${SUFFIX_VAR}")
 
     set_target_properties(Statsig PROPERTIES
